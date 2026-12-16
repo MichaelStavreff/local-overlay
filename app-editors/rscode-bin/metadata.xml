@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>salad@localhost</email>
+		<name>salad</name>
+	</maintainer>
+	<longdescription>
+		Prebuilt official RSCode Linux x64 package installed under
+		/usr/share/rscode. RSCode is a Rust and GPUI port of Visual
+		Studio Code with its launcher, bundled Bun runtime, built-in
+		extensions, desktop entries, MIME metadata and shell completions.
+		WebKitGTK 4.1 is provided by the system so the GPUI window and
+		the WebKit webviews use the distribution's dependencies.
+	</longdescription>
+</pkgmetadata>

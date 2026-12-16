@@ -1,0 +1,369 @@
+--- a/libfprint/drivers/goodixtls/goodix55x4.c
++++ b/libfprint/drivers/goodixtls/goodix55x4.c
+@@ -52,6 +52,11 @@
+ #define GOODIX55X4_RAW_FRAME_SIZE                                              \
+   (GOODIX55X4_HEIGHT * GOODIX55X4_SCAN_WIDTH) / 4 * 6
+ #define GOODIX55X4_CAP_FRAMES 1 // Number of frames we capture per swipe
++// The MCU reports FDT-down as soon as it detects contact, but the finger may
++// still be rolling into place.  Give it a moment to settle before reading.
++// The first frame is discarded and the second is used, so this adds roughly
++// 2x this delay between detection and the captured frame.
++#define GOODIX55X4_FDT_SETTLE_MS 150
+ 
+ typedef unsigned short Goodix55X4Pix;
+ 
+@@ -63,6 +68,13 @@
+   GSList *frames;
+   FpiSsm *scan_ssm;
+   gboolean deactivating;
++  // TRUE once the current scan has handed an image to libfprint. The remaining
++  // SSM states only restore the sensor to FDT-up, so a deactivate that arrives
++  // after this point must let the scan finish instead of cancelling it.
++  gboolean scan_result_reported;
++  // Bounds that wait: if the sensor does not ACK the FDT-up command (finger
++  // still down), fall back to cancelling and resetting on the next open.
++  guint scan_drain_timeout_id;
+ 
+   Goodix55X4Pix empty_img[GOODIX55X4_FRAME_SIZE];
+   // The background frame barely changes within an activation, so capture it
+@@ -78,6 +90,11 @@
+   // that reset every later scan takes the warm path and fails instantly,
+   // forever. Clearing it on failure costs one cold re-activate and self-heals.
+   gboolean active;
++
++  // Set when an activation fails or is cancelled. The sensor is left with a
++  // command in flight and will time out on every later activation until it is
++  // reset at the USB level. dev_init() consumes this flag before claiming.
++  gboolean needs_reset;
+ };
+ 
+ G_DECLARE_FINAL_TYPE(FpiDeviceGoodixTls55X4, fpi_device_goodixtls55x4, FPI,
+@@ -285,6 +302,12 @@
+ }
+ 
+ static void activate_run_state(FpiSsm *ssm, FpDevice *dev) {
++  if (fpi_device_action_is_cancelled(dev)) {
++    fpi_ssm_mark_failed(
++        ssm, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                                 "Activation cancelled"));
++    return;
++  }
+ 
+   switch (fpi_ssm_get_cur_state(ssm)) {
+   case ACTIVATE_READ_AND_NOP:
+@@ -357,27 +380,65 @@
+ 
+ static void tls_activation_complete(FpDevice *dev, gpointer user_data,
+                                     GError *error) {
++  FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
++
+   if (error) {
+     fp_err("failed to complete tls activation: %s", error->message);
++    self->needs_reset = TRUE;
+     fpi_image_device_activate_complete(FP_IMAGE_DEVICE(dev), error);
+     return;
+   }
++
++  // The client may have gone away while the handshake was finishing. Do not
++  // mark the sensor warm or continue into scan; fail the activation so the
++  // claim is released and the next open resets the sensor.
++  if (fpi_device_action_is_cancelled(dev)) {
++    fp_info("tls activation cancelled; resetting sensor on next open");
++    self->needs_reset = TRUE;
++    fpi_image_device_activate_complete(
++        FP_IMAGE_DEVICE(dev),
++        g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                            "Activation cancelled"));
++    return;
++  }
++
+   FpImageDevice *image_dev = FP_IMAGE_DEVICE(dev);
+ 
+   // TLS session is up: mark the device warm so retries within this claim skip
+   // the handshake until it is closed or a scan fails.
+-  FPI_DEVICE_GOODIXTLS55X4(dev)->active = TRUE;
++  self->active = TRUE;
++  self->needs_reset = FALSE;
+ 
+   fpi_image_device_activate_complete(image_dev, error);
+ }
+ 
+ static void activate_complete(FpiSsm *ssm, FpDevice *dev, GError *error) {
++  FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
+   G_DEBUG_HERE();
+-  if (!error)
++
++  // The SSM can finish its last command after the client has already gone
++  // away. In that case the cancellation check at the top of activate_run_state
++  // never runs again, and a "successful" completion would start TLS and leave
++  // the device claimed. Treat it as cancelled instead.
++  if (!error && fpi_device_action_is_cancelled(dev)) {
++    fp_info("activation cancelled; resetting sensor on next open");
++    self->needs_reset = TRUE;
++    fpi_image_device_activate_complete(
++        FP_IMAGE_DEVICE(dev),
++        g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                            "Activation cancelled"));
++    return;
++  }
++
++  if (!error) {
++    self->needs_reset = FALSE;
+     goodix_tls(dev, tls_activation_complete, NULL);
+-  else {
++  } else {
+     fp_err("failed during activation: %s (code: %d)", error->message,
+            error->code);
++    // An aborted activation leaves a command pending on the sensor; without a
++    // USB reset every later activation times out (verify-unknown-error).
++    self->needs_reset = TRUE;
+     fpi_image_device_activate_complete(FP_IMAGE_DEVICE(dev), error);
+   }
+ }
+@@ -390,8 +451,12 @@
+ 
+ enum SCAN_STAGES {
+   SCAN_STAGE_CALIBRATE,
++  SCAN_STAGE_CALIBRATE_MODE2,
++  SCAN_STAGE_CALIBRATE_WAIT_FINGER_UP,
++  SCAN_STAGE_CALIBRATE_READ_IMG,
+   SCAN_STAGE_SWITCH_TO_FDT_MODE,
+   SCAN_STAGE_SWITCH_TO_FDT_DOWN,
++  SCAN_STAGE_FDT_SETTLE,
+   SCAN_STAGE_GET_IMG,
+   SCAN_STAGE_SWITCH_TO_FDT_MODE2,
+   SCAN_STAGE_SWITCH_TO_FDT_UP_NO_REPLY,
+@@ -593,9 +658,13 @@
+ 
+     g_slist_free_full(frames, g_free);
+     g_slist_free_full(self->frames, g_free);
+-    self->frames = g_slist_alloc();
++    // NULL, not g_slist_alloc(): the latter is a one-element list whose data
++    // is NULL, which made the length check above think a frame was already
++    // buffered and skip the second capture.
++    self->frames = NULL;
+ 
+     g_print("Signal IMG Capture\n");
++    self->scan_result_reported = TRUE;
+     fpi_image_device_image_captured(img_dev, img);
+     // save_image_to_pgm(img, "finger.pgm");
+ 
+@@ -744,11 +813,31 @@
+   case SCAN_STAGE_CALIBRATE:
+     if (FPI_DEVICE_GOODIXTLS55X4(dev)->empty_img_valid) {
+       // Reuse the cached background frame instead of the slow recapture.
+-      fpi_ssm_next_state(ssm);
++      fpi_ssm_jump_to_state(ssm, SCAN_STAGE_SWITCH_TO_FDT_MODE);
+     } else {
+-      scan_empty_img(dev, ssm);
++      // A previous attempt can end with the finger still on the sensor. If we
++      // read the background now, the finger becomes part of it and every later
++      // frame subtracts the finger away, producing zero matches. Wait for the
++      // finger to be lifted before recording the background.
++      fpi_ssm_next_state(ssm);
+     }
+     break;
++  case SCAN_STAGE_CALIBRATE_MODE2:
++    g_print("CALIBRATE: SWITCH TO FDT MODE2\n");
++    goodix_send_mcu_switch_to_fdt_mode(
++        dev, (guint8 *)fdt_switch_state_mode2_55X4,
++        sizeof(fdt_switch_state_mode2_55X4), NULL, check_none_cmd, ssm);
++    break;
++  case SCAN_STAGE_CALIBRATE_WAIT_FINGER_UP:
++    g_print("CALIBRATE: WAIT FOR FINGER UP\n");
++    goodix_send_mcu_switch_to_fdt_up(dev, (guint8 *)fdt_switch_state_up_55X4,
++                                     sizeof(fdt_switch_state_up_55X4), NULL,
++                                     check_none_cmd, ssm);
++    break;
++  case SCAN_STAGE_CALIBRATE_READ_IMG:
++    g_print("CALIBRATE: READ EMPTY IMAGE\n");
++    scan_empty_img(dev, ssm);
++    break;
+   case SCAN_STAGE_SWITCH_TO_FDT_MODE:
+     g_print("SWITCH TO FDT MODE\n");
+     goodix_send_mcu_switch_to_fdt_mode(
+@@ -762,6 +851,10 @@
+         dev, (guint8 *)fdt_switch_state_down_55X4,
+         sizeof(fdt_switch_state_down_55X4), NULL, check_none_cmd, ssm);
+     break;
++  case SCAN_STAGE_FDT_SETTLE:
++    g_print("FDT SETTLE\n");
++    fpi_ssm_next_state_delayed(ssm, GOODIX55X4_FDT_SETTLE_MS);
++    break;
+   case SCAN_STAGE_GET_IMG:
+     g_print("SWITCH TO GET IMAGE\n");
+     fpi_image_device_report_finger_status(img_dev, TRUE);
+@@ -836,14 +929,52 @@
+ static void deactivate_idle_complete(FpDevice *dev, gpointer user_data,
+                                      GError *error);
+ 
++static void cancel_scan_drain_timeout(FpiDeviceGoodixTls55X4 *self) {
++  if (self->scan_drain_timeout_id) {
++    g_source_remove(self->scan_drain_timeout_id);
++    self->scan_drain_timeout_id = 0;
++  }
++}
++
++static gboolean scan_drain_timeout_cb(gpointer user_data) {
++  FpiDeviceGoodixTls55X4 *self = user_data;
++  FpDevice *dev = FP_DEVICE(self);
++
++  self->scan_drain_timeout_id = 0;
++  if (!self->scan_ssm)
++    return G_SOURCE_REMOVE;
++
++  // The sensor did not finish FDT-up in time, usually because the finger is
++  // still on it. Cancel the scan and let the next open reset the sensor.
++  // Sending idle command 0x70 now would collide with the pending FDT-up ACK
++  // and stall for another second.
++  self->scan_result_reported = FALSE; // scan_complete takes the cancel path
++  self->needs_reset = TRUE;
++  goodix_receive_done(
++      dev, NULL, 0,
++      g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                          "Scan drain timeout"));
++  if (self->scan_ssm)
++    fpi_ssm_mark_failed(
++        self->scan_ssm,
++        g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED,
++                            "Scan drain timeout"));
++  deactivate_idle_complete(dev, NULL, NULL);
++  return G_SOURCE_REMOVE;
++}
++
+ static void scan_complete(FpiSsm *ssm, FpDevice *dev, GError *error) {
+   FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
+   self->scan_ssm = NULL;
+   if (error) {
+     g_slist_free_full(self->frames, g_free);
+-    self->frames = g_slist_alloc();
++    self->frames = NULL;
+     if (self->deactivating) {
+-      if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
++      // If the image was already reported, dev_deactivate() returned and relies
++      // on this callback to finish the deactivation. Otherwise it continues the
++      // explicit cancel path itself after failing the SSM.
++      if (!self->scan_result_reported &&
++          g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+           fpi_device_action_is_cancelled(dev))
+         g_error_free(error); // dev_deactivate continues the explicit cancel path.
+       else
+@@ -878,6 +1009,7 @@
+ 
+ static void scan_start(FpiDeviceGoodixTls55X4 *dev) {
+   g_assert(dev->scan_ssm == NULL);
++  dev->scan_result_reported = FALSE;
+   dev->scan_ssm = fpi_ssm_new(FP_DEVICE(dev), scan_run_state, SCAN_STAGE_NUM);
+   fpi_ssm_start(dev->scan_ssm, scan_complete);
+ }
+@@ -896,24 +1028,41 @@
+ 
+ static void dev_init(FpImageDevice *img_dev) {
+   FpDevice *dev = FP_DEVICE(img_dev);
++  FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
+   GError *error = NULL;
+ 
+   // Freshly opened device: not warm, so force a cold activate + handshake.
+-  FPI_DEVICE_GOODIXTLS55X4(dev)->active = FALSE;
+-  FPI_DEVICE_GOODIXTLS55X4(dev)->empty_img_valid = FALSE;
++  self->active = FALSE;
++  self->empty_img_valid = FALSE;
++
++  // If the previous activation was aborted, the sensor still has a command
++  // pending. Reset it before claiming the interface; otherwise the first NOP
++  // of the next activation times out and the sensor stays wedged.
++  if (self->needs_reset) {
++    fp_info("previous activation failed; resetting sensor");
++    if (!g_usb_device_reset(fpi_device_get_usb_device(dev), &error)) {
++      fp_warn("failed to reset sensor: %s", error->message);
++      g_clear_error(&error);
++    } else {
++      self->needs_reset = FALSE;
++    }
++  }
+ 
+-  goodix_dev_init(dev, &error);
++  if (!goodix_dev_init(dev, &error))
++    self->needs_reset = TRUE;
+   fpi_image_device_open_complete(img_dev, error);
+ }
+ 
+ static void dev_deinit(FpImageDevice *img_dev) {
+   FpDevice *dev = FP_DEVICE(img_dev);
++  FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
+   GError *error = NULL;
+ 
++  cancel_scan_drain_timeout(self);
+   // Closing tears down the TLS session (goodix_shutdown_tls), so the next open
+   // must re-handshake.
+-  FPI_DEVICE_GOODIXTLS55X4(dev)->active = FALSE;
+-  FPI_DEVICE_GOODIXTLS55X4(dev)->empty_img_valid = FALSE;
++  self->active = FALSE;
++  self->empty_img_valid = FALSE;
+ 
+   goodix_dev_deinit(dev, &error);
+   fpi_image_device_close_complete(img_dev, error);
+@@ -938,6 +1087,7 @@
+   GError *error = NULL;
+   goodix_shutdown_tls(dev, &error);
+   if (error) {
++    self->needs_reset = TRUE;
+     fpi_image_device_activate_complete(img_dev, error);
+     return;
+   }
+@@ -963,9 +1113,13 @@
+ static void deactivate_idle_complete(FpDevice *dev, gpointer user_data,
+                                      GError *error) {
+   FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
++  cancel_scan_drain_timeout(self);
+   if (error) {
+     self->active = FALSE;
+     self->empty_img_valid = FALSE;
++    // A timed-out idle command leaves the sensor with a pending transfer.
++    // Reset it on the next open rather than wedging the next activation.
++    self->needs_reset = TRUE;
+   }
+   self->deactivating = FALSE;
+   fpi_image_device_deactivate_complete(FP_IMAGE_DEVICE(dev), error);
+@@ -975,13 +1129,27 @@
+   FpDevice *dev = FP_DEVICE(img_dev);
+   FpiDeviceGoodixTls55X4 *self = FPI_DEVICE_GOODIXTLS55X4(dev);
+   self->deactivating = TRUE;
+-  // The last enrollment image can finish processing before FDT_MODE2 / FDT_UP.
+-  // Let that scan drain its replies before completing a normal deactivation.
+-  if (self->active && !fpi_device_action_is_cancelled(dev)) {
++  // A cancelled activation never finished configuring the sensor; reset it on
++  // the next open instead of leaving a command pending.
++  if (fpi_device_action_is_cancelled(dev) && !self->active)
++    self->needs_reset = TRUE;
++  // Once an image has been reported, the scan only has to restore the sensor
++  // to FDT-up. Let it finish even if the action was cancelled (VerifyStop after
++  // a match): cancelling here sends the idle command 0x70 while FDT-up is still
++  // in flight, which collides, times out after 1 s, and turns the completed
++  // match into verify-no-match. scan_complete() finishes the deactivation.
++  // The wait is bounded: if the sensor does not ACK (finger still down), the
++  // timer cancels the scan and resets on the next open.
++  if (self->active &&
++      (self->scan_result_reported || !fpi_device_action_is_cancelled(dev))) {
+     if (!self->scan_ssm)
+       deactivate_idle_complete(dev, NULL, NULL);
++    else if (self->scan_result_reported && !self->scan_drain_timeout_id)
++      self->scan_drain_timeout_id =
++          g_timeout_add(200, scan_drain_timeout_cb, self);
+     return;
+   }
++  cancel_scan_drain_timeout(self);
+   if (self->scan_ssm) {
+     goodix_receive_done(dev, NULL, 0,
+         g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Scan cancelled"));
+@@ -993,7 +1161,9 @@
+ // ---- DEV SECTION END ----
+ 
+ static void fpi_device_goodixtls55x4_init(FpiDeviceGoodixTls55X4 *self) {
+-  self->frames = g_slist_alloc();
++  // Empty list (NULL). g_slist_alloc() would add a NULL data node and defeat
++  // the two-frame capture in scan_on_read_img().
++  self->frames = NULL;
+ }
+ 
+ static void
