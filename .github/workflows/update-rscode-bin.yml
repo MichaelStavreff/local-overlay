@@ -1,0 +1,40 @@
+name: Update RSCode bin package
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-rscode-bin
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update ebuild and Manifest from latest RSCode release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/update-rscode-bin.sh
+
+      - name: Commit and push if changed
+        run: |
+          set -euo pipefail
+          pkgdir=app-editors/rscode-bin
+          pv=$(basename "$(ls "$pkgdir"/rscode-bin-*.ebuild | sort -V | tail -n1)" .ebuild)
+          pv=${pv#rscode-bin-}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$pkgdir"
+          if git diff --cached --quiet; then
+            echo "No overlay changes needed; latest upstream is ${pv}."
+            exit 0
+          fi
+          git commit -m "app-editors/rscode-bin: bump to ${pv}"
+          git push
