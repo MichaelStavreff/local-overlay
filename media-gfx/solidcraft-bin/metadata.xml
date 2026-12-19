@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>salad@localhost</email>
+		<name>salad</name>
+	</maintainer>
+	<longdescription>
+		Prebuilt SolidCraft Linux x86_64 archive installed under /usr.
+		SolidCraft is an open-source parametric 3D CAD application written
+		in Rust, with a desktop app and a solidcraft-cli command runner and
+		MCP server for AI agents. The package includes desktop entries,
+		MIME metadata, hicolor icons and the crash symbol index.
+	</longdescription>
+</pkgmetadata>

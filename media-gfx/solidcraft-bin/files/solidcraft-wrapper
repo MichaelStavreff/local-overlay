@@ -1,0 +1,7 @@
+#!/bin/sh
+# SolidCraft updates are managed by Portage. Tell the app so its update window
+# points at the package manager instead of offering a separate download.
+: "${SOLIDCRAFT_MANAGED_BY:=Portage}"
+export SOLIDCRAFT_MANAGED_BY
+self=$(readlink -f "$0") || exit 1
+exec "${self%/*}/../lib/solidcraft/solidcraft" "$@"
