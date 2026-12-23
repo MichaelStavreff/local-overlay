@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>salad@localhost</email>
+		<name>salad</name>
+	</maintainer>
+	<longdescription>
+		Prebuilt Scoria Linux x86_64 archive. Scoria is a native Rust
+		knowledge-base application using GPUI that opens Obsidian vaults
+		in place, keeping the same folder, .obsidian configuration,
+		Markdown files, canvas and bases. The package installs the
+		binary, desktop entry, hicolor icons and documentation.
+	</longdescription>
+</pkgmetadata>
