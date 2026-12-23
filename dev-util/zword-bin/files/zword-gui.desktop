@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Zword
+GenericName=Decompiler
+Comment=Binary decompiler and static analysis (desktop preview)
+Exec=zword-gui %F
+TryExec=zword-gui
+Icon=zword-gui
+Terminal=false
+Categories=Development;Debugger;
+StartupNotify=true
+StartupWMClass=zword-gui

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>salad@localhost</email>
+		<name>salad</name>
+	</maintainer>
+	<longdescription>
+		Zword is a fast, low-resource reverse-engineering engine and
+		decompiler for agents. The package installs the upstream prebuilt
+		Linux x86_64 CLI (zword) and MCP server (zword-mcp) binaries. With
+		the gui USE flag it also builds and installs the matching egui
+		desktop preview client (zword-gui) from the upstream source,
+		together with its desktop entry, icons and documentation.
+	</longdescription>
+	<use>
+		<flag name="gui">Build and install the optional egui desktop client (zword-gui) from the matching upstream source, plus its desktop entry and icons. This requires a Rust toolchain and the locked Cargo crate sources at build time.</flag>
+	</use>
+</pkgmetadata>
