@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>salad@localhost</email>
+		<name>salad</name>
+	</maintainer>
+	<longdescription>
+		Prebuilt Spotifast Linux x86_64 archive. Spotifast is a native
+		Rust Spotify client with local library browsing, playback and
+		Spotify Connect. The package installs the binary, desktop entry,
+		scalable hicolor icon, optional Omarchy theme hook and template,
+		and documentation. The portable updater marker is deliberately
+		not installed, so updates are managed by Portage.
+	</longdescription>
+</pkgmetadata>
