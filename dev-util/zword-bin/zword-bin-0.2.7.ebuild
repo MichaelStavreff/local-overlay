@@ -90,6 +90,7 @@ CRATES="
 	egui@0.38.0
 	egui_extras@0.38.0
 	egui_glow@0.38.0
+	egui_system_font_provider@0.38.0
 	either@1.19.0
 	emath@0.38.0
 	endi@1.1.1
@@ -117,6 +118,7 @@ CRATES="
 	foldhash@0.1.5
 	foldhash@0.2.0
 	font-types@0.12.7
+	fontique@0.13.0
 	foreign-types-macros@0.2.4
 	foreign-types-shared@0.3.1
 	foreign-types@0.5.0
@@ -197,6 +199,7 @@ CRATES="
 	objc2-core-graphics@0.3.2
 	objc2-core-image@0.2.2
 	objc2-core-location@0.2.2
+	objc2-core-text@0.3.2
 	objc2-encode@4.1.0
 	objc2-foundation@0.2.2
 	objc2-foundation@0.3.2
@@ -220,6 +223,7 @@ CRATES="
 	parking@2.2.1
 	parking_lot@0.12.5
 	parking_lot_core@0.9.12
+	parlance@0.1.2
 	peniko@0.6.1
 	percent-encoding@2.3.2
 	petgraph@0.8.3
@@ -238,6 +242,7 @@ CRATES="
 	pkg-config@0.3.34
 	plain@0.2.3
 	png@0.18.1
+	poll-promise@0.3.0
 	polling@3.12.0
 	pollster@1.0.3
 	polycool@0.4.0
@@ -262,6 +267,7 @@ CRATES="
 	renderdoc-sys@1.1.0
 	rfd@0.18.0
 	ron@0.12.3
+	roxmltree@0.21.3
 	rustc-demangle@0.1.28
 	rustc-hash@1.1.0
 	rustc-hash@2.1.4
@@ -303,6 +309,7 @@ CRATES="
 	syn@2.0.119
 	syn@3.0.10
 	synstructure@0.14.0
+	sys-locale@0.3.2
 	tempfile@3.27.0
 	thiserror-impl@1.0.69
 	thiserror-impl@2.0.21
@@ -328,6 +335,7 @@ CRATES="
 	unicode-general-category@1.1.0
 	unicode-ident@1.0.27
 	unicode-properties@0.1.5
+	unicode-script@0.5.9
 	unicode-segmentation@1.14.0
 	unicode-width@0.2.3
 	uuid@1.29.3
@@ -396,12 +404,13 @@ CRATES="
 	xkbcommon-dl@0.4.2
 	xkeysym@0.2.1
 	xml-rs@0.8.29
+	yeslogic-fontconfig-sys@6.0.2
 	yoke-derive@0.8.4
 	yoke@0.8.4
 	zbus-lockstep-macros@0.5.2
 	zbus-lockstep@0.5.2
-	zbus@5.19.0
-	zbus_macros@5.19.0
+	zbus@5.19.1
+	zbus_macros@5.19.1
 	zbus_names@4.3.5
 	zbus_xml@5.2.1
 	zcheapstr@1.4.0
